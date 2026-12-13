@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Дві кості</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #000; color: #fff;
+    font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; overflow: hidden; }
+  #app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; gap: 12px;
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 14px calc(12px + env(safe-area-inset-bottom, 0px)); }
+  #table { flex: 1 1 auto; min-height: 0; position: relative; border: 2px solid #3a3a3a;
+    border-radius: 20px; background: #0c0c0c; overflow: hidden; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #result { flex: 0 0 auto; text-align: center; font-size: 22px; font-weight: 600; min-height: 30px; }
+  #roll { flex: 0 0 auto; width: 100%; height: 58px; border: 0; border-radius: 16px;
+    font-size: 22px; font-weight: 700; color: #000; background: #7CFC00; cursor: pointer;
+    transition: background .15s; touch-action: manipulation; }
+  #roll:disabled { background: #e53935; color: #fff; cursor: default; opacity: 1; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="table"><canvas id="cv"></canvas></div>
+  <div id="result"></div>
+  <button id="roll" type="button">Кинути</button>
+</div>
+<script>
+(function () {
+  var tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
+
+  var KEY = 'dveKosti:last';
+  var DURATION = 2000;
+  var cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+  var btn = document.getElementById('roll'), out = document.getElementById('result');
+  var W = 0, H = 0, S = 60, R = 43, M = 46, dpr = 1;
+  var rolling = false;
+
+  function rnd(a, b) { return a + Math.random() * (b - a); }
+  function die() { return 1 + Math.floor(Math.random() * 6); }
+
+  var dice = [
+    { x: 0, y: 0, a: 0, vx: 0, vy: 0, w: 0, v: 1 },
+    { x: 0, y: 0, a: 0, vx: 0, vy: 0, w: 0, v: 1 }
+  ];
+
+  var saved = null;
+  try {
+    var p = JSON.parse(localStorage.getItem(KEY));
+    if (Array.isArray(p) && p.length === 2 && p.every(function (n) { return Number.isInteger(n) && n >= 1 && n <= 6; })) saved = p;
+  } catch (e) {}
+  dice[0].v = saved ? saved[0] : die();
+  dice[1].v = saved ? saved[1] : die();
+
+  function showResult() { out.textContent = 'Випало: ' + dice[0].v + ' і ' + dice[1].v; }
+
+  function clampDie(d) {
+    d.x = Math.min(Math.max(d.x, M), W - M);
+    d.y = Math.min(Math.max(d.y, M), H - M);
+  }
+
+  function separate() {
+    var A = dice[0], B = dice[1], min = 2 * R + 4;
+    for (var i = 0; i < 30; i++) {
+      var dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy);
+      if (d >= min) break;
+      if (d < 0.001) { dx = 1; dy = 0; d = 1; }
+      var push = (min - d) / 2, nx = dx / d, ny = dy / d;
+      A.x -= nx * push; A.y -= ny * push;
+      B.x += nx * push; B.y += ny * push;
+      clampDie(A); clampDie(B);
+    }
+  }
+
+  function randomPlace() {
+    var A = dice[0], B = dice[1], min = 2 * R + 8;
+    for (var i = 0; i < 300; i++) {
+      A.x = rnd(M, W - M); A.y = rnd(M, H - M);
+      B.x = rnd(M, W - M); B.y = rnd(M, H - M);
+      if (Math.hypot(A.x - B.x, A.y - B.y) >= min) break;
+    }
+    A.a = rnd(-0.5, 0.5); B.a = rnd(-0.5, 0.5);
+    separate();
+  }
+
+  function fit() {
+    var r = cv.getBoundingClientRect();
+    var nw = Math.max(1, r.width), nh = Math.max(1, r.height);
+    var first = W === 0;
+    dpr = Math.min(window.devicePixelRatio || 1, 3);
+    cv.width = Math.round(nw * dpr); cv.height = Math.round(nh * dpr);
+    W = nw; H = nh;
+    S = Math.max(40, Math.min(84, Math.min(W, H) * 0.2));
+    R = S * Math.SQRT1_2;       // радіус описаного кола: кість будь-якого повороту всередині
+    M = R + 4;
+    if (first) randomPlace();
+    else { clampDie(dice[0]); clampDie(dice[1]); separate(); }
+    draw();
+  }
+
+  var PIPS = {
+    1: [[0, 0]],
+    2: [[-1, -1], [1, 1]],
+    3: [[-1, -1], [0, 0], [1, 1]],
+    4: [[-1, -1], [1, -1], [-1, 1], [1, 1]],
+    5: [[-1, -1], [1, -1], [0, 0], [-1, 1], [1, 1]],
+    6: [[-1, -1], [-1, 0], [-1, 1], [1, -1], [1, 0], [1, 1]]
+  };
+
+  function rrect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawDie(d) {
+    ctx.save();
+    ctx.translate(d.x, d.y);
+    ctx.rotate(d.a);
+    ctx.fillStyle = '#fff';
+    ctx.strokeStyle = '#cfcfcf';
+    ctx.lineWidth = 1.5;
+    rrect(-S / 2, -S / 2, S, S, S * 0.18);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#000';
+    var pr = S * 0.085, step = S * 0.25;
+    PIPS[d.v].forEach(function (q) {
+      ctx.beginPath();
+      ctx.arc(q[0] * step, q[1] * step, pr, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function draw() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    drawDie(dice[0]); drawDie(dice[1]);
+  }
+
+  function collide() {
+    var A = dice[0], B = dice[1], min = 2 * R + 2;
+    var dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy);
+    if (d >= min) return;
+    if (d < 0.001) { dx = 1; dy = 0; d = 1; }
+    var nx = dx / d, ny = dy / d, push = (min - d) / 2;
+    A.x -= nx * push; A.y -= ny * push;
+    B.x += nx * push; B.y += ny * push;
+    var rv = (B.vx - A.vx) * nx + (B.vy - A.vy) * ny;
+    if (rv < 0) {
+      A.vx += rv * nx; A.vy += rv * ny;
+      B.vx -= rv * nx; B.vy -= rv * ny;
+    }
+  }
+
+  function roll() {
+    if (rolling) return;
+    rolling = true;
+    btn.disabled = true;
+    var base = Math.min(W, H) * 2.4;
+    dice.forEach(function (d) {
+      var ang = rnd(0, Math.PI * 2), sp = base * rnd(0.8, 1.2);
+      d.vx = Math.cos(ang) * sp; d.vy = Math.sin(ang) * sp;
+      d.w = rnd(9, 15) * (Math.random() < 0.5 ? -1 : 1);
+    });
+    var final = [die(), die()];
+    var start = performance.now(), last = start, lastFace = 0;
+
+    function frame(now) {
+      var t = Math.min(1, (now - start) / DURATION);
+      var dt = Math.min(0.033, (now - last) / 1000);
+      last = now;
+      var k = Math.pow(1 - t, 1.5);
+      dice.forEach(function (d) {
+        d.x += d.vx * k * dt; d.y += d.vy * k * dt;
+        d.a += d.w * (1 - t) * dt;
+        if (d.x < M) { d.x = M; d.vx = Math.abs(d.vx); }
+        if (d.x > W - M) { d.x = W - M; d.vx = -Math.abs(d.vx); }
+        if (d.y < M) { d.y = M; d.vy = Math.abs(d.vy); }
+        if (d.y > H - M) { d.y = H - M; d.vy = -Math.abs(d.vy); }
+      });
+      collide();
+      dice.forEach(clampDie);
+      if (now - lastFace > 80 && t < 1) { dice[0].v = die(); dice[1].v = die(); lastFace = now; }
+      if (t >= 1) {
+        separate();
+        dice[0].v = final[0]; dice[1].v = final[1];
+        draw();
+        try { localStorage.setItem(KEY, JSON.stringify(final)); } catch (e) {}
+        showResult();
+        rolling = false;
+        btn.disabled = false;
+        return;
+      }
+      draw();
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  btn.addEventListener('click', roll);
+  window.addEventListener('resize', fit);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', fit);
+  fit();
+  showResult();
+})();
+</script>
+</body>
+</html>
